@@ -1,8 +1,7 @@
 ---
 name: rescue
-description: Delegate a task (bug, investigation, implementation) to Antigravity (agy)
-argument-hint: "[--background] [--as-diff] [--read-only] [--resume] [--allow-shell] [--model <id>] [--effort low|medium|high|max] [--add-dir <dir>]... <task>"
-disable-model-invocation: true
+description: Delegate a task (bug, investigation, implementation) to Antigravity (agy), spending Google's quota instead of Claude tokens. Use when the user asks to hand work to agy, Antigravity or Gemini, or has said this kind of task should go to agy.
+argument-hint: "[--background] [--as-diff] [--read-only] [--resume] [--model strong|orchestrator|fast|opus|sonnet|<id>] [--effort low|medium|high|xhigh] [--add-dir <dir>]... [--allow-url <domain>]... <task>"
 allowed-tools:
   - Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/agy_companion.py *)
   - Bash(git diff *)
@@ -13,13 +12,16 @@ Delegate this task to the Antigravity CLI through the companion script.
 
 User input: $ARGUMENTS
 
-1. Split the input into flags (the ones listed in the argument hint) and the task text. If the task text is vague, rewrite it into a self-contained instruction for an agent that has not seen this conversation: name the files, the expected behavior, and the constraints you already know. Do not add new scope.
-2. Run with the Bash tool, timeout 600000 ms, flags first and the task as ONE single-quoted argument:
+1. Split the input into flags and task text. If the task text is vague, rewrite it into a self-contained instruction for an agent that has not seen this conversation: name the files, the expected behavior, the constraints you already know, and the command that verifies it. Do not add new scope.
+2. Pick the mode unless the user did:
+   - `--read-only` to investigate or explain. agy works in a disposable clone.
+   - `--as-diff` to change code. agy edits and runs the tests in a disposable clone, and its exact changes are applied to the repo at the end. You can keep working meanwhile.
+   - Neither: agy edits the working tree directly. For folders without git, or when the user asks for it.
+3. Run with the Bash tool, flags first and the task as ONE single-quoted argument. Use `run_in_background: true` if you have other work to do; otherwise use timeout 600000 ms:
    `python3 ${CLAUDE_PLUGIN_ROOT}/scripts/agy_companion.py task [flags] '<task>'`
-3. Relay agy's report to the user without rewriting it. If the output contains an ERROR, a WARNING about denied tools, or a WARNING — EVIDENCE CHECK, say so in the first line. Names listed by the evidence check do not appear in the files agy cited: never present them as fact; offer to read the cited lines to confirm them.
-4. If files changed (a write-mode job, or a patch applied by --as-diff), run `git status --short` and `git diff --stat` and list what changed. Do not re-implement or deeply re-review agy's work unless the user asks; the point is to save Claude tokens.
-5. Never call `agy` directly and never add `--dangerously-skip-permissions`. If agy was denied a tool, show the warning and its suggested fix to the user and let them decide; do not work around it.
-6. If the task changes code and the repo is under $HOME (the normal case), add `--as-diff`: headless agy cannot write there, so it returns a patch that the companion applies. Report which files were applied and which were not; never hand-apply a failed hunk without showing it to the user first.
-7. If the task needs files outside this repo, pass `--add-dir <dir>` for each such directory (agy can read there; headless agy denies writes there).
-   If the task needs searching the code, listing files or running tests, pass `--allow-shell` (in any mode). Headless agy has no search tool, so without it agy only opens files by path. It runs only the commands the user allow-listed in agy's settings.
-8. If the job is still running when the wait ends, tell the user the job id and that /agy:result will fetch it.
+   If it says the job is still running, run `... result <job> --wait 540`. Never start it again.
+4. The output is short on purpose: status, quota left, denials, evidence check, files changed, report. Tell the user the outcome, starting with any ERROR or WARNING. Names in a WARNING — EVIDENCE CHECK line appear nowhere in the repo: never present them as fact.
+5. Do not re-implement or deeply re-review agy's work unless the user asks; the point is to save Claude tokens. Check the claims your next step depends on. If a file is reported as NOT APPLIED, show its hunk to the user before applying it by hand.
+6. Never call `agy` directly and never add `--dangerously-skip-permissions`. If agy was denied something the task needs, show the suggested fix and let the user decide.
+
+Models: without `--model`, agy uses its own default (a Gemini model). `orchestrator` plans with a large model and executes with a fast one; `strong` is the largest Gemini; `fast` is for simple or bulk work. `opus` and `sonnet` run Claude on a separate and much smaller quota, so keep them for work where a second Claude opinion pays off.

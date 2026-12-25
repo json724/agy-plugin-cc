@@ -4,23 +4,36 @@ Delegate work from Claude Code to the [Antigravity CLI](https://antigravity.goog
 
 ## Skills
 
-Every skill runs as a slash command. Claude can also call `status` and `result` on its own to follow a background job. The skills that spend agy quota or stop work set `disable-model-invocation: true`, so only you can start them.
+Every skill runs as a slash command. Claude can also start `rescue` on its own when you have told it to send that kind of work to agy, and use `status` and `result` to follow a job. The others set `disable-model-invocation: true`, so only you can start them.
 
 | Skill | Who invokes it | What it does |
 | --- | --- | --- |
-| `/agy:rescue [flags] <task>` | You | Hands a bug, investigation or implementation to agy. For code changes in a repo under `$HOME`, use `--as-diff` (see below). |
+| `/agy:rescue [flags] <task>` | You or Claude | Hands a bug, investigation or implementation to agy. |
 | `/agy:review [--base <ref>] [focus]` | You | Read-only review of uncommitted changes, or of the branch against `<ref>`. |
 | `/agy:adversarial-review [--base <ref>] [focus]` | You | Read-only critique of design, assumptions and tradeoffs. |
 | `/agy:status [job]` | You or Claude | Lists jobs for this repo. |
-| `/agy:result [job]` | You or Claude | Prints the output of the latest (or given) finished job. |
+| `/agy:result [job] [--wait <s>] [--full]` | You or Claude | Prints the output of the latest (or given) job, waiting for it if asked. |
 | `/agy:cancel [job]` | You | Stops the running (or given) job. |
-| `/agy:setup` | You | Checks that `agy` is installed and signed in, and lists models. |
+| `/agy:setup` | You | Checks version, sign-in and sandbox, and shows models and quota left. |
 
-For delegation that Claude starts itself, the `agy-rescue` subagent hands a task to agy when you have told Claude to send that kind of work there.
+The `agy-rescue` subagent does the same as `rescue` from its own context.
 
-Shared flags: `--background` (return a job id immediately), `--model <id>` (see `agy models`), `--effort low|medium|high|max`, `--wait <seconds>` (foreground limit, default 540), `--add-dir <dir>` (repeatable: another directory agy may read, such as a sibling repo). Rescue-only flags: `--as-diff` (agy returns the change as a patch that the plugin applies; the way to get edits in a repo under `$HOME`), `--read-only`, `--resume` (continue the last agy task conversation in this repo), `--allow-shell`.
+### Where agy works
 
-Set `AGY_COMPANION_MODEL` to change the default model.
+| Mode | agy works in | Your repo |
+| --- | --- | --- |
+| `--read-only`, and every review | a disposable clone | never changes |
+| `--as-diff` (alias `--isolated`) | a disposable clone, where it edits and runs the tests | gets the exact changes when the job succeeds |
+| neither | your working tree | is edited directly |
+
+### Flags
+
+- `--model <alias or id>`: `strong` (largest Gemini), `orchestrator` (a large model plans, a fast one executes), `fast`, `opus`, `sonnet`. Aliases are matched against `agy models`, because ids change every few weeks. Without it agy uses its own default; `AGY_COMPANION_MODEL` changes that.
+- `--effort low|medium|high|xhigh|max`, depending on the model. It does not apply to `orchestrator`.
+- `--add-dir <dir>`: a directory outside the repo that agy may read. Repeatable.
+- `--allow-url <domain>`: a site agy may fetch in this job. Repeatable. Web search works without it.
+- `--background`, `--wait <seconds>` (foreground limit, default 540).
+- `--resume` (rescue only): continue the last agy task conversation in this repo.
 
 ## Install
 
@@ -31,7 +44,7 @@ claude plugin install agy@agy-plugin-cc
 
 Or from inside Claude Code: `/plugin marketplace add json724/agy-plugin-cc`, then `/plugin install agy@agy-plugin-cc`.
 
-Requires `agy` on PATH, signed in, and `python3` (standard library only).
+Requires `agy` 1.6 or later on PATH, signed in, `git`, and `python3` (standard library only).
 
 ### Updates
 
@@ -45,56 +58,45 @@ Each release is tagged `agy--v<version>`.
 
 ## How it behaves, and why
 
-These are properties of `agy -p` 1.2.x that the plugin was built around. All of them were observed while building it.
+Observed on agy 1.6.4 (Linux, WSL2, personal account) while building version 0.7. agy changed a lot between 1.3 and 1.6, and this version of the plugin needs 1.6 or later.
 
-- **Shell commands are denied in headless mode, and a single denial ends agy's turn.** By default the prompt tells agy not to use the shell. Consequence: agy cannot run your tests; it lists the commands you should run.
-- **Without the shell, headless agy cannot search code.** On agy 1.3.1 its headless session declares `view_file` but no `grep_search`, `list_dir` or `find_by_name`, so it can only open files by path. In 28 logged jobs it never used a search or listing tool, and in one investigation 41 of its 141 reads were file names it had guessed. The prompt says so, so agy follows imports instead of guessing, but for anything beyond a few known files give it allow-listed search commands.
-  To let it run specific commands, allow-list them in `~/.gemini/antigravity-cli/settings.json` and pass `--allow-shell`:
-  ```json
-  { "permissions": {
-      "allow": ["command(git grep)", "command(git ls-files)", "command(git log)", "command(git diff)", "command(uv run pytest)"],
-      "deny": ["command(git push)"] } }
-  ```
-  Rules match word by word as prefixes (`command(git log)` covers `git log -5`), and deny beats allow. `--allow-shell` works in every task mode, including `--read-only` and `--as-diff`, whose throwaway worktree is the safest place to run commands. The plugin reads those rules and lists the allowed prefixes in agy's prompt, so agy does not try a command that would be denied. If no `command(...)` rule is allow-listed, `--allow-shell` warns and has no effect. It only changes the instructions agy receives: agy enforces the rules, and the plugin never edits them or passes `--dangerously-skip-permissions`. Reviews do not take `--allow-shell`.
-- **Where agy may write depends on the location, not on the workspace.** Under `$HOME`, headless agy denies every file write, edits and new files alike, even inside its own workspace, and the denial ends its turn. In a `/tmp` workspace the same edit succeeds, and `--mode plan` does not stop it. Both were observed on agy 1.2.12 with default settings; other locations were not tested. So agy cannot be trusted to stay read-only by itself, and it cannot edit your real repos either. Reviews, `--read-only` and `--as-diff` tasks therefore run in a detached git worktree under `~/.cache/agy-companion/worktrees`, with your uncommitted changes and untracked files copied in. The worktree is deleted when the job ends. Because the real repo is outside that snapshot, agy may not read it (under `$HOME` the read is denied and the job fails), so any mention of the repo's path in your request is rewritten to the snapshot's path, and agy is told where the snapshot is.
-- **Reading outside the repo is denied, and so is reading through a symlink that points outside it.** Pass `--add-dir <dir>` for each extra directory agy needs. A skill or file symlinked from elsewhere (for example into `~/.gemini/config/skills/`) is listed by agy but denied when read, so use a real copy there.
-- **Writing into an `--add-dir` directory was denied too** (observed on agy 1.2.12 with default permissions). The prompt also tells agy those directories are read-only. This is agy's behavior, not a sandbox the plugin enforces: if you allow-list `write_file` in agy's settings, agy could write there, even in a `--read-only` job.
-- **The plugin never bypasses agy's permissions.** agy's own denial message suggests re-running with `--dangerously-skip-permissions`; the plugin strips that advice, and its skills and subagent are told never to use it and to report denials instead.
-- **`status: "SUCCESS"` is not trustworthy on its own.** A job counts as failed when agy returns an empty response. Denied tools are surfaced as a `WARNING` line.
-- **Large context goes through a file.** A single argv entry is capped at 128 KiB on Linux and `agy -p` does not read the prompt from stdin, so the review diff is written to `.agy-context/CONTEXT.md` inside the worktree and agy reads it from there.
+- **Headless agy edits other repositories if you let it.** Without `--mode`, `agy -p` runs in `auto` mode, which approves edits in any git repository on the machine. In a test, a job running in a disposable copy edited the original repo and an unrelated one. The plugin always starts agy with `--mode accept-edits --sandbox` and per-session rules that keep writes inside the workspace.
+- **Your permission rules still apply.** `agy --settings` replaces the `permissions` of your `settings.json` instead of adding to them, so the plugin copies your rules into each session and adds its own: no writes outside the workspace, no `git push`, no `git commit`, no reading `.env` files. In a disposable clone your `write_file(...)` and `command(...)` allowances are left out, because an allowed command may run outside the sandbox. Your settings file is never edited.
+- **agy can search and run tests.** Shell commands run in agy's sandbox: no network (except `--allow-url` domains) and writes only in the workspace, temp directories and build caches such as `~/.cache`. When agy works directly in your repo, a command you allow-listed in agy's settings (say `command(npm ci)`) can also run outside the sandbox. Headless agy still has no search or listing tool, so it uses `git grep` and `git ls-files`.
+- **A denied action no longer costs you the job.** agy ends its turn with an empty answer when it needs a permission nobody can grant. The plugin tells it, in the same session, to go on without that action. What was denied is listed in the result.
+- **Changes are computed by git, not written by the model.** After an `--as-diff` job the plugin compares the clone with its starting state and applies the difference file by file. If you changed a file meanwhile and its hunks no longer fit, that file is reported and left untouched. If the job fails, nothing is applied and the unfinished changes are saved as a patch.
+- **The clone is standalone.** It has your uncommitted and untracked files, no remote, and no files shared with the original. Git-ignored `node_modules`, `.venv` and `venv` are linked in read-only so tests can run. Tools that write there need another cache path: Vitest, for example, needed `XDG_DATA_HOME=/tmp/... --no-cache`. A Python project installed in editable mode may import the original code, so agy is told to run `.venv/bin/python -m pytest`.
+- **Gemini and Claude models have separate quotas.** Every result shows what is left. If a job runs out in the middle and you did not choose the model, it continues on the other group. The Claude quota is small: on the author's plan, one review of a 1,200-line diff with `opus` used about 30% of the weekly limit, and one of similar size with `strong` about 1% of the Gemini one.
+- **Output is short, because Claude pays to read it.** Reports over 12,000 characters are cut and saved to a file (`AGY_COMPANION_MAX_REPORT` changes the limit). `/agy:result --full` prints everything.
 
-Job records and logs live in `$CLAUDE_PLUGIN_DATA` (falls back to `~/.claude/agy-companion`).
+Job records, logs, reports and patches live in `$CLAUDE_PLUGIN_DATA` (falls back to `~/.claude/agy-companion`). To open a job's conversation yourself, run `agy --conversation <id>` with the id that `/agy:result --full` prints.
 
-## Getting edits from agy: `--as-diff`
-
-`/agy:rescue --as-diff <task>` runs agy on a read-only snapshot and asks for the whole change as one unified diff. The plugin then:
-
-1. Extracts the ```` ```diff ```` block from agy's answer and saves it under `$CLAUDE_PLUGIN_DATA/patches/<job>.diff`.
-2. Splits it per file and applies each file with `git apply --recount`, which fixes the wrong `@@` line counts agy often writes.
-3. If a file does not apply, it retries once with blank context lines trimmed from the edges of each hunk (agy tends to pad hunks with a blank line past the end of the file).
-4. Reports which files were applied and which were not. A file whose hunks still do not match, for example because agy repeated or paraphrased context lines, is left untouched.
+`agy --hub`, the browser UI added in agy 1.6, cannot be combined with headless mode, so the plugin does not use it.
 
 ## Evidence checks
 
-agy sometimes fills gaps with names that sound right but are not in the code: dict keys, parameter names, schema constraints. The plugin defends against that in three layers:
+agy sometimes fills gaps with names that sound right but are not in the code: dict keys, parameter names, schema constraints. The plugin defends against that in two layers:
 
-1. **Evidence rules in every prompt.** agy must cite `path:line` for each concrete claim, copy identifiers character-for-character from the code, separate schema constraints from runtime checks, and mark anything it did not read as "(inferred)".
-2. **An objective record of what agy read.** agy runs with `--output-format stream-json`, and the result lists every file it opened or searched, taken from its tool trace rather than from its own report.
-3. **A mechanical check on the answer.** Every backticked identifier containing `_` or `.` (quoted or not) is searched, as a whole word, in the files the answer cites:
-   - `WARNING — EVIDENCE CHECK`: the name is in no file agy cited or opened. Treat it as invented until you check it against the code.
-   - `Evidence note`: the name exists in a file agy opened but did not cite. The citation next to it probably points to the wrong file.
+1. **Evidence rules in the prompt.** agy must cite `path:line`, copy identifiers character-for-character, and mark anything it did not confirm as "(inferred)".
+2. **A mechanical check on the answer.** Every backticked identifier containing `_` or `.` is searched, as a whole word:
+   - `WARNING — EVIDENCE CHECK`: the name appears nowhere in the repo. Treat it as invented until you check it.
+   - `Evidence note`: the name exists in the repo but not in the files cited. The citation next to it may be wrong.
 
 The check proves a name exists; it does not prove the name sits under the right parent key, or that a claimed precondition is true. For contracts you will code against, re-read the cited lines.
 
 ## Risks and limits
 
-- **It depends on undocumented agy behavior.** Everything under "How it behaves" was observed on agy 1.2.12, not taken from a spec. If a later agy changes the JSON output or the headless permission rules, the first symptom is jobs ending as `failed`. Run `/agy:setup` to check.
-- **Without `--as-diff`, `/agy:rescue` usually cannot edit your code.** In a repo under `$HOME` (the normal case) every write is denied, and the job fails with a warning that says so. If you add a `write_file` allow-rule to agy's `settings.json` yourself, agy will edit your working tree directly and without asking; commit or stash first. The plugin never edits agy's settings.
-- **`--as-diff` applies agy's patch to your working tree.** It only applies a file if its hunks match. agy's hunks are often imperfect, so the plugin recounts hunk headers (`git apply --recount`) and, if a file still fails, retries once after trimming blank context lines at the edges of each hunk. Anything else that does not match is reported and left untouched, and the whole patch is saved for you to inspect.
-- **By default agy cannot run tests or search code.** It lists the commands for you to run instead, and finds files only by path. See `--allow-shell` above.
-- **Each call has a fixed start-up cost.** Around 20 s of wall time before the model starts, measured on one WSL2 machine.
-- **It spends your Antigravity quota, not zero tokens.** Each job used roughly 50k–70k agy tokens on small test repositories. Real repositories will likely use more; that was not measured.
-- **Output quality is agy's, not Claude's.** Claude relays the report; beyond the evidence check above, it does not re-verify it unless you ask.
+- **It depends on agy's behavior, which changes often.** If a later agy changes the JSON output or the permission rules, the first symptom is jobs ending as `failed`. Run `/agy:setup` to check.
+- **The sandbox is agy's.** The plugin configures it but does not enforce it. If it is not available on your machine, `/agy:setup` says so, and agy can only read and edit files by path.
+- **Without `--as-diff`, agy edits your working tree directly and without asking.** Commit or stash first.
+- **A read-only job can still send your code to Google.** That is how agy works. `.env` files are kept out; other secrets committed to the repo are not.
+- **Output quality is agy's, not Claude's.** Claude relays the report; beyond the evidence check, it does not re-verify it unless you ask.
+
+## Development
+
+```bash
+python3 -m unittest discover tests   # uses a fake agy; spends no quota
+```
 
 ## Not included (yet)
 

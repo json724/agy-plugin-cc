@@ -1,13 +1,13 @@
 ---
 name: adversarial-review
 description: Have Antigravity (agy) challenge the design, assumptions and tradeoffs of your changes
-argument-hint: "[--base <ref>] [--background] [--model <id>] [--effort <level>] [--add-dir <dir>]... [focus]"
+argument-hint: "[--base <ref>] [--background] [--model strong|fast|opus|sonnet|<id>] [--effort <level>] [--add-dir <dir>]... [focus]"
 disable-model-invocation: true
 allowed-tools:
   - Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/agy_companion.py *)
 ---
 
-Run a read-only adversarial review with agy. It works in a throwaway git worktree, so your files are never modified.
+Run a read-only adversarial review with agy. It works in a disposable clone of the repo, so your files are never modified.
 
 User input: $ARGUMENTS
 
