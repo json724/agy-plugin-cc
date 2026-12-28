@@ -18,10 +18,11 @@ if argv == ["--version"]:
     sys.exit()
 if argv == ["models"]:
     print("Fetching available models...")
-    for m in ("gemini-4-neon-high", "gemini-4-neon-low", "gemini-helium-high", "gemini-pro-orchestrator-neon", "claude-opus-5-5-high", *(() if scenario.endswith("only-gemini") else ("claude-sonnet-5-5-high",))):
+    for m in ("gemini-4-neon-high", "gemini-4-neon-low", "gemini-helium-high", "gemini-helium-medium", "gemini-pro-orchestrator-neon", "claude-opus-5-5-high", *(() if scenario.endswith("only-gemini") else ("claude-sonnet-5-5-high",))):
         print(f"{m}\tLabel")
     sys.exit()
 if argv == ["usage", "--json"]:
+    time.sleep(float(os.environ.get("FAKE_AGY_USAGE_SECONDS", "0")))
     left = float(os.environ.get("FAKE_AGY_GEMINI_LEFT", "0.9"))
     buckets = lambda g, x: [{"id": f"{g}-weekly", "remaining_fraction": x, "reset_time": "2999-01-01T00:00:00Z"}, {"id": f"{g}-5h", "remaining_fraction": 1}]
     print(json.dumps({"command": {"data": {"groups": [{"buckets": buckets("gemini", left)}, {"buckets": buckets("3p", 1)}]}}}))
@@ -49,6 +50,7 @@ for turn, line in enumerate(sys.stdin):
     prompt = json.loads(line)["message"]["content"]
     with open(os.environ["FAKE_AGY_LOG"], "a") as fh:
         fh.write(json.dumps({"prompt": prompt}) + "\n")
+    time.sleep(float(os.environ.get("FAKE_AGY_TURN_SECONDS", "0")))
     if scenario == "edit":
         (here / "a.txt").write_text("one\nTWO\nthree\n")
         (here / "new dir").mkdir(exist_ok=True)

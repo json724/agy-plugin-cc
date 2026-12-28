@@ -48,10 +48,11 @@ class CompanionTest(unittest.TestCase):
     def git(self, *args):
         return subprocess.run(["git", *args], cwd=self.repo, env=self.env, check=True, capture_output=True, text=True).stdout
 
-    def run_cli(self, *args, scenario="ok", **env):
+    def run_cli(self, *args, scenario="ok", stdin=None, **env):
+        io = {"input": stdin} if stdin is not None else {"stdin": subprocess.DEVNULL}
         return subprocess.run(
             [sys.executable, str(SCRIPT), *args], cwd=self.repo, env={**self.env, "FAKE_AGY_SCENARIO": scenario, **env},
-            capture_output=True, text=True, timeout=60)
+            capture_output=True, text=True, timeout=60, **io)
 
     def log(self, key):
         return [e[key] for e in map(json.loads, (self.tmp / "agy.log").read_text().splitlines()) if key in e]
@@ -251,7 +252,11 @@ class CompanionTest(unittest.TestCase):
         self.run_cli("task", "--model", "strong", "--effort", "low", "x")
         self.assertIn("gemini-4-neon-low", self.sessions()[-1])
         self.assertNotIn("--effort", self.sessions()[-1])
-        out = self.run_cli("task", "--model", "opus", "--effort", "max", "x")
+        self.run_cli("task", "--model", "fast", "x")
+        self.assertIn("gemini-helium-medium", self.sessions()[-1])
+        self.run_cli("task", "--model", "opus", "--effort", "max", "x")
+        self.assertIn("claude-opus-5-5-high", self.sessions()[-1])  # the highest it has
+        out = self.run_cli("task", "--model", "opus", "--effort", "low", "x")
         self.assertIn("no model", out.stdout)
 
     def test_dependencies_are_linked_and_stay_out_of_the_patch(self):
@@ -315,6 +320,31 @@ class CompanionTest(unittest.TestCase):
             "id": "deadbeef", "kind": "task", "status": "running", "workspace": str(self.repo),
             "prompt": "x", "created_at": time.time(), "runner_pid": os.getpid()}))
         self.assertIn("failed", self.run_cli("status", "deadbeef").stdout)
+
+    def test_stdin_prompt_preserves_quotes_and_newlines(self):
+        prompt = "Fix user's parser: don't break on \"quotes\", $vars or `backticks`.\nLine 2."
+        out = self.run_cli("task", "--read-only", stdin=prompt)
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        self.assertIn(prompt, self.log("prompt")[-1])
+        (self.repo / "a.txt").write_text("changed\n")
+        rev = self.run_cli("review", "-", stdin="Check user's edge case")
+        self.assertEqual(rev.returncode, 0, rev.stdout + rev.stderr)
+        self.assertIn("Check user's edge case", self.log("prompt")[-1])
+
+    def test_review_without_focus_ignores_stdin(self):
+        (self.repo / "a.txt").write_text("changed\n")
+        proc = subprocess.Popen([sys.executable, str(SCRIPT), "review"], cwd=self.repo, env=self.env,
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        self.addCleanup(proc.stdin.close)
+        self.addCleanup(proc.stdout.close)
+        self.addCleanup(proc.kill)
+        self.assertEqual(proc.wait(timeout=20), 0)  # the pipe is still open
+
+    def test_quota_is_read_while_agy_works(self):
+        out = self.run_cli("task", "x", FAKE_AGY_USAGE_SECONDS="2", FAKE_AGY_TURN_SECONDS="2")
+        self.assertIn("agy quota left when the job started: Gemini 90% week", out.stdout)
+        job = json.loads(next((self.tmp / "data" / "jobs").glob("*.json")).read_text())
+        self.assertLess(job["finished_at"] - job["started_at"], 3.5)
 
 
 if __name__ == "__main__":

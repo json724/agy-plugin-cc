@@ -29,7 +29,7 @@ The `agy-rescue` subagent does the same as `rescue` from its own context.
 ### Flags
 
 - `--model <alias or id>`: `strong` (largest Gemini), `orchestrator` (a large model plans, a fast one executes), `fast`, `opus`, `sonnet`. Aliases are matched against `agy models`, because ids change every few weeks. Without it agy uses its own default; `AGY_COMPANION_MODEL` changes that.
-- `--effort low|medium|high|xhigh|max`, depending on the model. It does not apply to `orchestrator`.
+- `--effort low|medium|high|xhigh|max`. With an alias, `xhigh` and `max` use the highest level that model has. Without the flag, `fast` uses `medium` and the other aliases `high`. It does not apply to `orchestrator`.
 - `--add-dir <dir>`: a directory outside the repo that agy may read. Repeatable.
 - `--allow-url <domain>`: a site agy may fetch in this job. Repeatable. Web search works without it.
 - `--background`, `--wait <seconds>` (foreground limit, default 540).
@@ -66,7 +66,7 @@ Observed on agy 1.6.4 (Linux, WSL2, personal account) while building version 0.7
 - **A denied action no longer costs you the job.** agy ends its turn with an empty answer when it needs a permission nobody can grant. The plugin tells it, in the same session, to go on without that action. What was denied is listed in the result.
 - **Changes are computed by git, not written by the model.** After an `--as-diff` job the plugin compares the clone with its starting state and applies the difference file by file. If you changed a file meanwhile and its hunks no longer fit, that file is reported and left untouched. If the job fails, nothing is applied and the unfinished changes are saved as a patch.
 - **The clone is standalone.** It has your uncommitted and untracked files, no remote, and no files shared with the original. Git-ignored `node_modules`, `.venv` and `venv` are linked in read-only so tests can run. Tools that write there need another cache path: Vitest, for example, needed `XDG_DATA_HOME=/tmp/... --no-cache`. A Python project installed in editable mode may import the original code, so agy is told to run `.venv/bin/python -m pytest`.
-- **Gemini and Claude models have separate quotas.** Every result shows what is left. If a job runs out in the middle and you did not choose the model, it continues on the other group. The Claude quota is small: on the author's plan, one review of a 1,200-line diff with `opus` used about 30% of the weekly limit, and one of similar size with `strong` about 1% of the Gemini one.
+- **Gemini and Claude models have separate quotas.** Every result shows what was left when the job started. If a job runs out in the middle and you did not choose the model, it continues on the other group. The Claude quota is small: on the author's plan, one review of a 1,200-line diff with `opus` used about 30% of the weekly limit, and one of similar size with `strong` about 1% of the Gemini one.
 - **Output is short, because Claude pays to read it.** Reports over 12,000 characters are cut and saved to a file (`AGY_COMPANION_MAX_REPORT` changes the limit). `/agy:result --full` prints everything.
 
 Job records, logs, reports and patches live in `$CLAUDE_PLUGIN_DATA` (falls back to `~/.claude/agy-companion`). To open a job's conversation yourself, run `agy --conversation <id>` with the id that `/agy:result --full` prints.

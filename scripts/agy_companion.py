@@ -76,7 +76,7 @@ WRITE_TOOLS = {
 }
 
 # Model ids change every few weeks, so aliases are matched against `agy models`.
-# {effort} is filled with --effort, or "high".
+# {effort} is filled with --effort, or the alias's default, or "high".
 MODEL_ALIASES = {
     "orchestrator": (r"orchestrator-neon$", r"orchestrator"),
     "strong": (r"^gemini-.*neon-{effort}$", r"^gemini-.*carbon-{effort}$", r"^gemini-.*-{effort}$"),
@@ -84,9 +84,10 @@ MODEL_ALIASES = {
     "opus": (r"^claude-opus-.*-{effort}$",),
     "sonnet": (r"^claude-sonnet-.*-{effort}$",),
 }
+DEFAULT_EFFORT = {"fast": "medium"}
 
 TOOL_RULES = """\
-- Search with the shell: `git grep -n <pattern>`, `git ls-files`, `git log`. Do not guess file names. Run one command per call.
+- Search with the shell: `git grep -n <pattern>`, `git ls-files`, `git log`. Do not guess file names. Chain short read-only commands with `&&` or `;`, and make independent calls in parallel.
 - Commands run in a sandbox: no network, and writes only inside the workspace.
 - Run the tests, linters or type checks that cover your work whenever they exist.
 - If a tool call is denied, do not retry it or work around it. Continue without it and say so in the report.
@@ -659,15 +660,25 @@ def list_models() -> list[str]:
 
 
 def resolve_model(name: str, effort: str | None) -> tuple[str, str | None]:
-    """Turn an alias into (model id, effort flag still to pass). Real ids pass through."""
+    """Turn an alias into (model id, effort flag still to pass). Real ids pass through.
+
+    Not every model has every level: "max" and "xhigh" settle for the highest one
+    it has, and an alias's own default for "high".
+    """
     if name not in MODEL_ALIASES:
         return name, effort
+    top = ["max", "xhigh", "high"]
+    if effort in top:
+        efforts = top[top.index(effort):]
+    else:
+        efforts = [effort] if effort else [DEFAULT_EFFORT.get(name, "high"), "high"]
     models = list_models()
     for pattern in MODEL_ALIASES[name]:
-        rx = re.compile(pattern.replace("{effort}", effort or "high"))
-        match = next((m for m in models if rx.search(m)), None)
-        if match:
-            return match, None
+        for level in efforts:
+            rx = re.compile(pattern.replace("{effort}", level))
+            match = next((m for m in models if rx.search(m)), None)
+            if match:
+                return match, None
     raise RuntimeError(f"no model in `agy models` matches the alias {name!r}" + (f" with effort {effort}" if effort else "") + f". Available: {', '.join(models) or 'none'}")
 
 
@@ -955,6 +966,10 @@ def run_job(job_id: str) -> None:
         logs.mkdir(parents=True, exist_ok=True)
         log_path, err_path = logs / f"{job_id}.stdout", logs / f"{job_id}.stderr"
 
+        # `agy usage` takes about 3 s: ask while agy works instead of after it
+        quota: dict = {}
+        quota_reader = threading.Thread(target=lambda: quota.update(read_quota()), daemon=True)
+        quota_reader.start()
         run = run_agy(job, build_prompt(job, root, snap, linked), workspace, settings, log_path, err_path)
         nudges = run["nudges"]
         result = run["result"] or {}
@@ -1007,7 +1022,9 @@ def run_job(job_id: str) -> None:
             job.update(status="failed", error=(result.get("error") or stderr or f"agy exited {run['exit_code']} without an answer")[-3000:])
         if tracker and job["status"] == "completed":
             job["patch"] = apply_changes(root, changes)
-        job["quota"] = read_quota()
+        quota_reader.join()
+        # a job that ran out of quota made the first reading useless for choosing the next model
+        job["quota"] = read_quota() if fallback else quota
     except Exception as exc:  # noqa: BLE001 - runner must always record an outcome
         job.update(status="failed", error=f"{type(exc).__name__}: {exc}")
     finally:
@@ -1100,7 +1117,7 @@ def render_result(job: dict, full: bool = False) -> str:
         meta.append(f"time={job['finished_at'] - job['started_at']:.0f}s")
     lines = [f"agy job {job['id']} ({job['kind']}) — {job['status']}" + ("  " + " ".join(meta) if meta else "")]
     if job.get("quota"):
-        lines.append(f"agy quota left: {render_quota(job['quota'])}")
+        lines.append(f"agy quota left when the job started: {render_quota(job['quota'])}")
     if job.get("error"):
         lines.append(f"ERROR: {job['error']}")
     if job.get("outside_writes"):
@@ -1208,9 +1225,21 @@ def new_job(kind: str, args: argparse.Namespace, workspace: str, prompt: str, re
     }
 
 
+def read_prompt(parts: list[str], required: bool) -> str:
+    """The prompt from argv, or from stdin when it is "-" (a heredoc keeps quotes intact).
+
+    A required prompt left out is read from stdin too. An optional one is not:
+    stdin may be a pipe that nobody closes, and the read would never end.
+    """
+    text = " ".join(parts).strip()
+    if text == "-" or (required and not text and not sys.stdin.isatty()):
+        return sys.stdin.read().strip()
+    return text
+
+
 def cmd_task(args: argparse.Namespace) -> None:
     require_agy()
-    prompt = " ".join(args.prompt).strip()
+    prompt = read_prompt(args.prompt, required=True)
     if not prompt:
         die("task needs a prompt describing what agy should do")
     root = repo_root(os.getcwd())
@@ -1237,7 +1266,7 @@ def cmd_review(args: argparse.Namespace, kind: str) -> None:
     root = repo_root(os.getcwd())
     if not root:
         die("reviews need a git repository")
-    job = new_job(kind, args, root, " ".join(args.focus).strip(), read_only=True)
+    job = new_job(kind, args, root, read_prompt(args.focus, required=False), read_only=True)
     finish(job, args.background, args.wait)
 
 

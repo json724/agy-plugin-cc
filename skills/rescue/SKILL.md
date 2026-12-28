@@ -1,7 +1,7 @@
 ---
 name: rescue
 description: Delegate a task (bug, investigation, implementation) to Antigravity (agy), spending Google's quota instead of Claude tokens. Use when the user asks to hand work to agy, Antigravity or Gemini, or has said this kind of task should go to agy.
-argument-hint: "[--background] [--as-diff] [--read-only] [--resume] [--model strong|orchestrator|fast|opus|sonnet|<id>] [--effort low|medium|high|xhigh] [--add-dir <dir>]... [--allow-url <domain>]... <task>"
+argument-hint: "[--background] [--as-diff] [--read-only] [--resume] [--model strong|orchestrator|fast|opus|sonnet|<id>] [--effort low|medium|high|xhigh|max] [--add-dir <dir>]... [--allow-url <domain>]... <task>"
 allowed-tools:
   - Bash(python3 ${CLAUDE_PLUGIN_ROOT}/scripts/agy_companion.py *)
   - Bash(git diff *)
@@ -17,8 +17,12 @@ User input: $ARGUMENTS
    - `--read-only` to investigate or explain. agy works in a disposable clone.
    - `--as-diff` to change code. agy edits and runs the tests in a disposable clone, and its exact changes are applied to the repo at the end. You can keep working meanwhile.
    - Neither: agy edits the working tree directly. For folders without git, or when the user asks for it.
-3. Run with the Bash tool, flags first and the task as ONE single-quoted argument. Use `run_in_background: true` if you have other work to do; otherwise use timeout 600000 ms:
-   `python3 ${CLAUDE_PLUGIN_ROOT}/scripts/agy_companion.py task [flags] '<task>'`
+3. Run with the Bash tool, flags first and the task via a single-quoted heredoc (so apostrophes, quotes, `$vars`, backticks and newlines never break quoting). Use `run_in_background: true` if you have other work to do; otherwise use timeout 600000 ms:
+   ```bash
+   python3 ${CLAUDE_PLUGIN_ROOT}/scripts/agy_companion.py task [flags] <<'AGY_TASK'
+   <task>
+   AGY_TASK
+   ```
    If it says the job is still running, run `... result <job> --wait 540`. Never start it again.
 4. The output is short on purpose: status, quota left, denials, evidence check, files changed, report. Tell the user the outcome, starting with any ERROR or WARNING. Names in a WARNING — EVIDENCE CHECK line appear nowhere in the repo: never present them as fact.
 5. Do not re-implement or deeply re-review agy's work unless the user asks; the point is to save Claude tokens. Check the claims your next step depends on. If a file is reported as NOT APPLIED, show its hunk to the user before applying it by hand.
